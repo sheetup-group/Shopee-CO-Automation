@@ -1,0 +1,11 @@
+{
+  "domain": "shopee.co.id",
+  "url_produk": "https://shopee.co.id/CONTOH-PRODUK-i.123.456",
+  "jumlah": 1,
+  "harga_maks": null,
+  "waktu_mulai": null,
+  "konfirmasi_pesanan": false,
+  "maks_percobaan": 3,
+  "profil": "akun-kedua-chrome",
+  "browser": "chrome"
+}
