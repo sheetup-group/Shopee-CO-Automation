@@ -32,6 +32,16 @@ Skrip menunggu sampai jam `mulai` di konfigurasi, memuat ulang halaman, memilih 
 
 Periksa hasilnya, terutama: nama varian persis seperti di halaman, jumlah yang diterima Shopee, dan pengaturan pembayaran.
 
+## Mencoba produk lain tanpa mengubah war_config.json
+
+Tambahkan `--url`, `--varian`, dan `--jumlah` pada perintah `--uji`. Nilai ini hanya berlaku untuk jalanan itu dan tidak menulis ulang `war_config.json`. Isi `--varian` dengan label persis tombol varian di halaman, misalnya `HITAM TRANS` (huruf besar dan nama lengkapnya harus sama).
+
+```bash
+node war_shopee.mjs --uji --url "https://shopee.co.id/..." --varian "HITAM TRANS" --jumlah 1
+```
+
+Kalau tidak ada `--mulai`, skrip menunggu sampai jam di `war_config.json` (pukul 10.00). Tambahkan `--mulai "2026-12-18 03.15"` untuk menjalankannya sekarang.
+
 ## Hari H
 
 1. Ubah `"aksi"` menjadi `"pesan"` di `war_config.json`.

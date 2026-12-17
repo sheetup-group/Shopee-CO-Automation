@@ -280,22 +280,38 @@ async function satuPesanan(page, url, item, konfig, nama, status) {
 }
 
 async function bersihkanKeranjang(page, item) {
-  await page.goto("https://shopee.co.id/cart", { waitUntil: "domcontentloaded", timeout: 45000 });
-  await page.waitForFunction(() => /Total \(\d+ produk\)|Keranjang belanja Anda kosong/.test(document.body.innerText), null, { timeout: 25000 });
+  await page.goto("https://shopee.co.id/cart", { waitUntil: "domcontentloaded", timeout: 45000 }).catch(() => {});
+  await page.waitForFunction(() => /Keranjang belanja Anda kosong|Variasi:/i.test(document.body.innerText), null, { timeout: 20000 }).catch(() => {});
   const teks = await bacaTeks(page);
-  if (/Keranjang belanja Anda kosong/.test(teks)) return "keranjang sudah kosong";
+  if (/Keranjang belanja Anda kosong/i.test(teks)) return "keranjang sudah kosong";
   if (!new RegExp(item.varian, "i").test(teks)) return "dilewati: keranjang bukan berisi varian yang diuji";
-  const total = Number((teks.match(/Total \((\d+) produk\)/) || [])[1] || "0");
-  const ceklis = page.locator("input[type='checkbox']").nth(1);
-  if (total === 0) { await ceklis.click({ timeout: 5000 }).catch(() => {}); await jeda(800); }
-  await cariKlik(page, /^hapus$/i, "Hapus", 8000);
-  const modal = page.locator("#modal");
-  await modal.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
-  const teksModal = ((await modal.textContent({ timeout: 5000 }).catch(() => "")) || "").replace(/\s+/g, " ").trim();
-  if (/Yakin ingin menghapus 1 produk\?/i.test(teksModal)) await page.getByRole("button", { name: /iya/i }).click({ timeout: 5000 });
-  else return `dibatalkan: ${teksModal.slice(0, 80)}`;
-  await page.waitForFunction(() => /Keranjang belanja Anda kosong/.test(document.body.innerText), null, { timeout: 20000 }).catch(() => {});
-  return "keranjang dikosongkan";
+  const masihAda = async () => {
+    const t = await bacaTeks(page);
+    return !/Keranjang belanja Anda kosong/i.test(t) && new RegExp(item.varian, "i").test(t);
+  };
+  const tungguHilang = async () => {
+    for (let i = 0; i < 16; i++) {
+      if (!(await masihAda())) return true;
+      await jeda(500);
+    }
+    return false;
+  };
+  const tombolHapus = page.locator("button").filter({ hasText: /^hapus$/i });
+  const n = await tombolHapus.count();
+  for (let i = 0; i < n; i++) {
+    const el = tombolHapus.nth(i);
+    if (!(await el.isVisible().catch(() => false))) continue;
+    await el.click({ timeout: 5000 }).catch(() => {});
+    await jeda(700);
+    if (!(await masihAda())) return "keranjang dikosongkan";
+    // kalau Shopee menampilkan kotak konfirmasi "Yakin ingin menghapus ...?"
+    const iya = page.locator("button").filter({ hasText: /^iya$/i }).first();
+    if (await iya.isVisible().catch(() => false)) {
+      await iya.click({ timeout: 5000 }).catch(() => {});
+      if (await tungguHilang()) return "keranjang dikosongkan";
+    }
+  }
+  return "keranjang TIDAK berhasil dikosongkan, hapus manual di jendela Edge";
 }
 
 async function jalankan(konfig) {
@@ -363,13 +379,30 @@ async function jalankan(konfig) {
 }
 
 const argumen = process.argv.slice(2);
-let konfigMulaiSementara;
-const idxMulai = argumen.indexOf("--mulai");
-if (idxMulai !== -1 && argumen[idxMulai + 1]) { konfigMulaiSementara = argumen[idxMulai + 1]; argumen.splice(idxMulai, 2); }
+function ambilOpsi(nama) {
+  const i = argumen.indexOf(nama);
+  if (i === -1) return undefined;
+  const nilai = argumen[i + 1];
+  argumen.splice(i, 2);
+  return nilai;
+}
+const opsiMulai = ambilOpsi("--mulai");
+const opsiUrl = ambilOpsi("--url");
+const opsiVarian = ambilOpsi("--varian");
+const opsiJumlah = ambilOpsi("--jumlah");
 const berkasKonfig = path.join(DIR, "war_config.json");
 if (!existsSync(berkasKonfig)) throw new Error("war_config.json tidak ditemukan di folder yang sama dengan skrip.");
 const konfig = JSON.parse(readFileSync(berkasKonfig, "utf8"));
-if (typeof konfigMulaiSementara !== "undefined") { konfig.mulai = konfigMulaiSementara; catat(`Jam mulai ditimpa lewat --mulai: ${konfig.mulai}`); }
+if (typeof opsiMulai !== "undefined") { konfig.mulai = opsiMulai; catat(`Jam mulai ditimpa lewat --mulai: ${konfig.mulai}`); }
+if (typeof opsiUrl !== "undefined") { konfig.url = opsiUrl; catat(`URL ditimpa lewat --url: ${konfig.url}`); }
+if (typeof opsiVarian !== "undefined") {
+  const jumlah = Number(opsiJumlah) > 0 ? Number(opsiJumlah) : 1;
+  konfig.pesan = [{ varian: opsiVarian, jumlah }];
+  catat(`Pesanan ditimpa lewat --varian: ${opsiVarian} x ${jumlah}`);
+} else if (typeof opsiJumlah !== "undefined") {
+  for (const item of konfig.pesan) item.jumlah = Number(opsiJumlah);
+  catat(`Jumlah ditimpa lewat --jumlah: ${opsiJumlah}`);
+}
 if (argumen.includes("--pesan")) konfig.aksi = "pesan";
 if (argumen.includes("--uji")) konfig.aksi = "uji";
 if (argumen.includes("--login")) konfig.aksi = "login";
