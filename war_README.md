@@ -57,7 +57,9 @@ Periksa hasilnya, terutama: nama varian persis seperti di halaman, jumlah yang d
 
 ## Kalau terjadi kegagalan
 
+- **"Masih pra-jual, muat ulang halaman":** sebelum pukul 10.00 tombolnya bertuliskan "Dapat Dibeli Pada 18 Des 2026 10:00". Skrip memuat ulang halaman tiap beberapa detik sampai tombol "Beli Sekarang" muncul. Kalau ini berlanjut sampai pukul 10.01, periksa apakah jam Mac-mu tepat dan apakah produknya dijadwalkan ulang.
 - **"Beli Sekarang tidak bisa diklik":** kemungkinan stok kosong, stok kurang, atau ada kotak promosi yang menutupi tombol. Skrip menunggu, menutup kotaknya dengan menekan Escape, lalu mengulang. Pesanan pertama diulang maksimal selama 2 menit.
 - **"Jumlah tidak diterima":** Shopee membatasi jumlah beli per orang. Skrip memakai jumlah tertinggi yang diterima dan mencatat peringatannya.
+- **Jumlah diatur lewat tombol + / −:** kotak jumlah Shopee bukan input angka biasa. Setelah varian dipilih, tombol Increase dipakai untuk menaikkan jumlah, jadi varian harus terpilih dulu sebelum jumlah bisa diatur.
 - **Login habis:** jalankan `node war_shopee.mjs --login` lagi.
 - **Halaman verifikasi:** selesaikan captchanya di jendela Edge, jangan menutup jendelanya.

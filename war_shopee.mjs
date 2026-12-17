@@ -78,10 +78,10 @@ async function login(page, domain) {
   await page.goto(`https://${domain}/account/signin`, { waitUntil: "domcontentloaded", timeout: 45000 });
   const batas = Date.now() + 600000;
   while (Date.now() < batas) {
-    if (!/signin|verify\/captcha/.test(new URL(page.url()).pathname)) break;
+    if (!/signin|login|verify/.test(new URL(page.url()).pathname)) break;
     await jeda(1000);
   }
-  if (/signin/.test(page.url())) throw new Error("Login belum selesai setelah 10 menit.");
+  if (/signin|login|verify/.test(new URL(page.url()).pathname)) throw new Error("Login belum selesai setelah 10 menit.");
   catat("Login terdeteksi.");
 }
 
@@ -110,26 +110,89 @@ async function cariKlik(page, pola, nama, batasMs = 20000) {
   throw new Error(`Tombol "${nama}" tidak bisa diklik dalam ${Math.round(batasMs / 1000)} detik`);
 }
 
-async function aturJumlah(page, jumlah) {
-  if (jumlah === 1) return jumlah;
-  for (const lokator of [page.getByRole("spinbutton"), page.locator("input[type='number']")]) {
-    const n = await lokator.count();
-    for (let i = 0; i < n; i++) {
-      const el = lokator.nth(i);
-      try {
-        if (!(await el.isVisible()) || !(await el.isEditable())) continue;
-        await el.fill(String(jumlah), { timeout: 3000 });
-        await el.press("Enter", { timeout: 3000 });
-        const nilai = await el.inputValue();
-        if (nilai.trim() === String(jumlah)) return jumlah;
-        const terpakai = Number(nilai) || 0;
-        catat(`Jumlah ${jumlah} tidak diterima, dipakai ${terpakai}`);
-        return terpakai;
-      } catch { /* lanjut */ }
+// Klik varian sampai Shopee benar-benar menandainya terpilih. Klik kedua pada
+// varian yang sudah terpilih akan membatalkannya, jadi status dicek dulu.
+async function pilihVarian(page, varian, batasMs = 20000) {
+  const tombol = page.locator(`button[aria-label="${varian}"]`).first();
+  const terpilih = async () => /\bselection-box-selected\b/.test(await tombol.getAttribute("class", { timeout: 1000 }).catch(() => "") || "");
+  const batas = Date.now() + batasMs;
+  while (Date.now() < batas) {
+    if (await terpilih()) return;
+    await tombol.click({ timeout: 2000 }).catch(() => {});
+    for (let i = 0; i < 6; i++) {
+      if (await terpilih()) return;
+      await jeda(200);
     }
   }
-  catat(`Jumlah ${jumlah} tidak bisa diatur, tetap 1`);
-  return 1;
+  throw new Error(`Varian "${varian}" tidak bisa dipilih dalam ${Math.round(batasMs / 1000)} detik (mungkin stok habis)`);
+}
+
+// Buat Pesanan diklik paling banyak sekali. Kesiapan tombol dicek dulu dengan
+// klik percobaan (trial, tidak benar-benar mengklik). Begitu klik sungguhan
+// dicoba, error apa pun ditandai sudahDiklik supaya pesanan tidak diulang.
+async function klikBuatPesanan(page, status, batasMs = 20000) {
+  const batas = Date.now() + batasMs;
+  while (Date.now() < batas) {
+    for (const hasil of [page.getByRole("button", { name: polaPesan }), page.getByText(polaPesan)]) {
+      for (let i = (await hasil.count()) - 1; i >= 0; i--) {
+        const el = hasil.nth(i);
+        try {
+          if (!(await el.isVisible())) continue;
+          await el.click({ trial: true, timeout: 3000 });
+        } catch { continue; }
+        status.sudahDiklik = true;
+        await el.click({ timeout: 10000 });
+        return;
+      }
+    }
+    await jeda(250);
+  }
+  throw new Error(`Tombol "Buat Pesanan" tidak bisa diklik dalam ${Math.round(batasMs / 1000)} detik`);
+}
+
+// Kotak jumlah Shopee punya tombol Increase/Decrease dan input angka (type text).
+async function aturJumlah(page, jumlah) {
+  const inc = page.locator("button[aria-label='Increase']").first();
+  const dec = page.locator("button[aria-label='Decrease']").first();
+  const baca = async () => {
+    const nilai = await inc.evaluate((el) => {
+      const kotak = el.parentElement;
+      const input = kotak && kotak.querySelector("input");
+      return input ? input.value : null;
+    }, null, { timeout: 2000 }).catch(() => null);
+    return nilai === null ? null : Number(nilai) || 0;
+  };
+  // Tunggu tombol Increase aktif (baru aktif setelah varian dipilih).
+  for (let i = 0; i < 20; i++) {
+    if (await inc.isVisible().catch(() => false) && !(await inc.isDisabled().catch(() => true))) break;
+    await jeda(150);
+  }
+  if (!(await inc.isVisible().catch(() => false))) {
+    catat(`Jumlah ${jumlah} tidak bisa diatur: kotak jumlah tidak ditemukan, tetap 1`);
+    return 1;
+  }
+  let kini = await baca();
+  if (kini === null) { catat(`Jumlah ${jumlah} tidak bisa dibaca, tetap 1`); return 1; }
+  let macet = 0;
+  const batasJumlah = Date.now() + 5000;
+  while (kini < jumlah && Date.now() < batasJumlah && macet < 3) {
+    if (await inc.isDisabled().catch(() => true)) break;
+    await inc.click({ timeout: 1500 }).catch(() => {});
+    await jeda(200);
+    const baru = await baca();
+    macet = baru === kini ? macet + 1 : 0;
+    kini = baru === null ? kini : baru;
+  }
+  while (kini > jumlah && macet < 3) {
+    if (await dec.isDisabled().catch(() => true)) break;
+    await dec.click({ timeout: 1500 }).catch(() => {});
+    await jeda(200);
+    const baru = await baca();
+    macet = baru === kini ? macet + 1 : 0;
+    kini = baru === null ? kini : baru;
+  }
+  if (kini !== jumlah) catat(`Jumlah ${jumlah} tidak diterima, dipakai ${kini}`);
+  return kini;
 }
 
 async function muatProduk(page, url, catatWaktu) {
@@ -139,22 +202,53 @@ async function muatProduk(page, url, catatWaktu) {
   await jeda(1500);
 }
 
-async function satuPesanan(page, url, item, konfig, nama) {
+async function pilihVarianDanJumlah(page, item) {
+  await pilihVarian(page, item.varian);
+  return await aturJumlah(page, item.jumlah);
+}
+
+async function satuPesanan(page, url, item, konfig, nama, status) {
   const catatan = [];
   const waktu = (namaLangkah, detik) => { catatan.push([namaLangkah, +detik.toFixed(2)]); catat(`${nama}: ${namaLangkah} ${detik.toFixed(2)}s`); };
   const mulai = Date.now();
   const d = (namaLangkah) => waktu(namaLangkah, (Date.now() - mulai) / 1000);
 
   await muatProduk(page, url, waktu); d("1 muat halaman produk");
-  await cariKlik(page, new RegExp(`^\\s*${item.varian}\\s*$`, "i"), `varian ${item.varian}`); d(`2 klik varian ${item.varian}`);
-  const jumlah = await aturJumlah(page, item.jumlah); d("3 atur jumlah");
+  let jumlah = await pilihVarianDanJumlah(page, item); d(`2 pilih ${item.varian} + jumlah ${item.jumlah}`);
+  // Shopee kadang me-render ulang halaman dan menghapus pilihan varian,
+  // jadi varian dan jumlah dipasang lagi kalau ter-reset selama menunggu.
+  // Sebelum jam buka, tombolnya bertuliskan "Dapat Dibeli Pada ...": halaman
+  // dimuat ulang berkala sampai tombol "Beli Sekarang" muncul.
+  const tombolVarian = page.locator(`button[aria-label="${item.varian}"]`).first();
+  const batasBeli = Date.now() + 30000;
+  let sudahMuatUlang = 0;
+  for (;;) {
+    const kelas = (await tombolVarian.getAttribute("class", { timeout: 1000 }).catch(() => "")) || "";
+    if (!/\bselection-box-selected\b/.test(kelas)) {
+      catat(`${nama}: pilihan varian ter-reset, memilih ulang`);
+      jumlah = await pilihVarianDanJumlah(page, item).catch(() => jumlah);
+    }
+    try { await cariKlik(page, polaBeli, "Beli Sekarang", 1500); break; }
+    catch {
+      if (Date.now() >= batasBeli) throw new Error('Tombol "Beli Sekarang" tidak bisa diklik dalam 30 detik');
+      await page.keyboard.press("Escape").catch(() => {});
+      const praJual = await page.getByText(/dapat dibeli pada/i).count().catch(() => 0);
+      if (praJual > 0) {
+        sudahMuatUlang++;
+        catat(`${nama}: masih pra-jual, muat ulang halaman (${sudahMuatUlang})`);
+        await jeda(400);
+        await muatProduk(page, url, () => {});
+        jumlah = await pilihVarianDanJumlah(page, item).catch(() => jumlah);
+      }
+    }
+  }
+  d("3 klik Beli Sekarang");
   if (jumlah !== item.jumlah) catat(`PERINGATAN: jumlah menjadi ${jumlah}, bukan ${item.jumlah}`);
-  await cariKlik(page, polaBeli, "Beli Sekarang"); d("4 klik Beli Sekarang");
-  await page.waitForURL(/cart/, { timeout: 20000 }); d("5 buka halaman keranjang");
-  await page.waitForFunction(() => /Total \(\d+ produk\)/.test(document.body.innerText), null, { timeout: 25000 }); d("6 isi keranjang siap");
-  await cariKlik(page, polaCheckout, "Check Out"); d("7 klik Check Out");
-  await page.waitForURL(/checkout/, { timeout: 20000 }); d("8 buka halaman checkout");
-  await page.waitForFunction(() => new RegExp(item.varian, "i").test(document.body.innerText), null, { timeout: 25000 }); d("9 isi checkout siap");
+  await page.waitForURL(/cart/, { timeout: 20000 }); d("4 buka halaman keranjang");
+  await page.waitForFunction(() => /Total \(\d+ produk\)/.test(document.body.innerText), null, { timeout: 25000 }); d("5 isi keranjang siap");
+  await cariKlik(page, polaCheckout, "Check Out"); d("6 klik Check Out");
+  await page.waitForURL(/checkout/, { timeout: 20000 }); d("7 buka halaman checkout");
+  await page.waitForFunction((v) => new RegExp(v, "i").test(document.body.innerText), item.varian, { timeout: 25000 }); d("8 isi checkout siap");
 
   // pastikan pembayaran Transfer Bank + SeaBank terpilih
   const tBank = page.getByRole("radio", { name: /transfer bank/i }).first();
@@ -162,21 +256,21 @@ async function satuPesanan(page, url, item, konfig, nama) {
   for (const radio of [tBank, sea]) {
     if (!(await radio.isChecked().catch(() => false))) { await radio.click({ timeout: 5000 }).catch(() => {}); }
   }
-  d("10 pastikan Transfer Bank SeaBank");
+  d("9 pastikan Transfer Bank SeaBank");
   const teks = await bacaTeks(page);
   if (!teks.includes(konfig.penerima || "Ainun Toyyibah")) throw new Error("Nama penerima tidak sesuai. Pesanan tidak dibuat.");
   if (!new RegExp(item.varian, "i").test(teks)) throw new Error("Varian tidak sesuai di checkout.");
   const total = (teks.match(/Total Pembayaran\s*\n\s*(Rp[\d.]+)/) || [])[1] || "(tidak terbaca)";
-  d("11 periksa pengaturan");
+  d("10 periksa pengaturan");
 
   if (konfig.aksi !== "pesan") {
     catat(`${nama}: MODE UJI, berhenti sebelum Buat Pesanan. Total ${total}`);
     return { dibuat: false, total, catatan };
   }
 
-  await cariKlik(page, polaPesan, "Buat Pesanan"); d("12 klik Buat Pesanan");
-  await page.waitForURL(/pay\.shopee\.co\.id/, { timeout: 30000 }).catch(() => {}); d("13 halaman pembayaran terbuka");
-  await page.waitForFunction(() => /\d{4} \d{4} \d{4}/.test(document.body.innerText.replace(/\u00a0/g, " ")), null, { timeout: 30000 }).catch(() => {}); d("14 nomor rekening siap");
+  await klikBuatPesanan(page, status); d("11 klik Buat Pesanan");
+  await page.waitForURL(/pay\.shopee\.co\.id/, { timeout: 30000 }).catch(() => {}); d("12 halaman pembayaran terbuka");
+  await page.waitForFunction(() => /\d{4} \d{4} \d{4}/.test(document.body.innerText.replace(/\u00a0/g, " ")), null, { timeout: 30000 }).catch(() => {}); d("13 nomor rekening siap");
   const teksBayar = (await bacaTeks(page)).split("\n").map(x => x.trim());
   const iTotal = teksBayar.indexOf("Total Pembayaran");
   const nomor = (teksBayar.find(x => /^\d{4}( \d{4}){3,}/.test(x)) || "").trim();
@@ -212,7 +306,7 @@ async function jalankan(konfig) {
   const page = konteks.pages()[0] || await konteks.newPage();
   page.setDefaultTimeout(25000);
 
-  if (konfig.aksi === "login") { await login(page, konfig.domain || "shopee.co.id"); await jeda(3000); await browser.close().catch(() => {}); return; }
+  if (konfig.aksi === "login") { await login(page, konfig.domain || "shopee.co.id"); await jeda(3000); return; }
 
   const target = waktuWib(konfig.mulai);
   const sisa = sisaDetik(target);
@@ -229,21 +323,31 @@ async function jalankan(konfig) {
   const hasil = [];
   for (const [i, item] of konfig.pesan.entries()) {
     const nama = `Pesanan ${i + 1} (${item.varian})`;
+    const status = { sudahDiklik: false };
+    const peringatanKlik = () => catat(`${nama}: Buat Pesanan SUDAH DIKLIK tapi hasilnya tidak terbaca. TIDAK diulang. Cek Pesanan Saya secara manual.`);
     try {
       if (i > 0) await jeda(1500);
-      const r = await satuPesanan(page, konfig.url, item, konfig, nama);
+      const r = await satuPesanan(page, konfig.url, item, konfig, nama, status);
       hasil.push({ nama, ...r });
       if (r.dibuat) catat(`${nama} BERHASIL. Total ${r.total}, ${r.bank} ${r.nomor}, ${r.jatuhTempo}`);
       else catat(`${nama} berhenti di checkout (mode uji), total ${r.total}`);
     } catch (e) {
       catat(`${nama} GAGAL: ${String(e).slice(0, 200)}`);
       await page.screenshot({ path: path.join(DIR, "screenshots", `gagal-${i + 1}-${Date.now()}.png`) }).catch(() => {});
-      if (i === 0 && konfig.aksi === "pesan") {
+      if (status.sudahDiklik) peringatanKlik();
+      else if (i === 0 && konfig.aksi === "pesan") {
         catat("Mengulang sekali untuk pesanan pertama selama 2 menit.");
         const batasUlang = Date.now() + 120000;
         while (Date.now() < batasUlang) {
-          try { const r = await satuPesanan(page, konfig.url, item, konfig, nama + " (ulang)"); hasil.push({ nama: nama + " (ulang)", ...r }); if (r.dibuat) { catat(`${nama} BERHASIL pada percobaan ulang`); break; } }
-          catch { await jeda(3000); }
+          try { const r = await satuPesanan(page, konfig.url, item, konfig, nama + " (ulang)", status); hasil.push({ nama: nama + " (ulang)", ...r }); if (r.dibuat) { catat(`${nama} BERHASIL pada percobaan ulang`); break; } }
+          catch {
+            if (status.sudahDiklik) {
+              peringatanKlik();
+              await page.screenshot({ path: path.join(DIR, "screenshots", `gagal-${i + 1}-${Date.now()}.png`) }).catch(() => {});
+              break;
+            }
+            await jeda(3000);
+          }
         }
       }
     }
@@ -271,4 +375,4 @@ if (argumen.includes("--uji")) konfig.aksi = "uji";
 if (argumen.includes("--login")) konfig.aksi = "login";
 konfig.aksi = konfig.aksi || "uji";
 
-jalankan(konfig).catch(e => { console.error("BERHENTI:", String(e).slice(0, 400)); process.exitCode = 1; });
+jalankan(konfig).then(() => process.exit(0)).catch(e => { console.error("BERHENTI:", String(e).slice(0, 400)); process.exit(1); });
