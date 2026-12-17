@@ -1,0 +1,274 @@
+// War Shopee: pesan varian otomatis pada jam tertentu lewat Edge milikmu.
+// Pembayaran selalu manual. Aksi "uji" berhenti sebelum Buat Pesanan.
+//
+// Pemakaian:
+//   node war_shopee.mjs --login        login sekali di jendela Edge khusus
+//   node war_shopee.mjs --uji          latihan sampai checkout, tanpa membuat pesanan
+//   node war_shopee.mjs --pesan        benar-benar membuat pesanan pada jam mulai
+//   node war_shopee.mjs --bersihkan    hapus produk latihan dari keranjang
+
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { chromium } from "playwright-core";
+
+const DIR = path.dirname(decodeURIComponent(new URL(import.meta.url).pathname));
+const PORT = 9223;
+
+const polaBeli = /beli sekarang|buy now/i;
+const polaCheckout = /check\s?-?out|checkout/i;
+const polaPesan = /buat pesanan|place order/i;
+
+const jamWib = () => {
+  const bagian = new Intl.DateTimeFormat("id-ID", { timeZone: "Asia/Jakarta", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).formatToParts(new Date());
+  const ambil = (tipe) => bagian.find(p => p.type === tipe)?.value || "00";
+  return `${ambil("hour")}:${ambil("minute")}:${ambil("second")}`;
+};
+const catat = (pesan) => console.log(`[${jamWib()}] ${pesan}`);
+const jeda = (ms) => new Promise(r => setTimeout(r, ms));
+const sisaDetik = (target) => Math.round((target - Date.now()) / 1000);
+
+// "2026-12-18 10:00" dibaca sebagai waktu Indonesia Barat.
+function waktuWib(teks) {
+  const [tanggal, jam = "00:00"] = String(teks).trim().split(" ");
+  const [T, B, H] = tanggal.split("-").map(Number);
+  const [J, M] = jam.split(":").map(Number);
+  const bagian = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Jakarta", timeZoneName: "shortOffset" })
+    .formatToParts(new Date()).find(p => p.type === "timeZoneName").value;
+  const selisih = Number(bagian.replace("GMT", "")) || 7;
+  return Date.UTC(T, B - 1, H, J - selisih, M);
+}
+
+function jalurEdge(konfig) {
+  if (konfig.jalurEdge) return konfig.jalurEdge;
+  const kandidat = process.platform === "darwin"
+    ? ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"]
+    : process.platform === "win32"
+      ? ["C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe", "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"]
+      : ["/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"];
+  const ada = kandidat.find(p => existsSync(p));
+  if (!ada) throw new Error("Microsoft Edge tidak ditemukan. Isi \"jalurEdge\" di konfigurasi.");
+  return ada;
+}
+
+function bukaEdge(konfig) {
+  const profil = path.join(DIR, ".war-profile");
+  const anak = spawn(jalurEdge(konfig), [
+    `--remote-debugging-port=${PORT}`,
+    `--user-data-dir=${profil}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    `--window-size=${konfig.lebarJendela || 1500},${konfig.tinggiJendela || 900}`,
+  ], { detached: true, stdio: "ignore" });
+  anak.unref();
+  catat("Edge dibuka dengan profil khusus: .war-profile");
+}
+
+async function sambungkan() {
+  for (let i = 0; i < 20; i++) {
+    try { return await chromium.connectOverCDP(`http://127.0.0.1:${PORT}`); }
+    catch { await jeda(500); }
+  }
+  throw new Error("Tidak bisa tersambung ke Edge di port " + PORT);
+}
+
+async function login(page, domain) {
+  catat("Login di jendela Edge yang terbuka. Selesaikan verifikasi kalau diminta.");
+  await page.goto(`https://${domain}/account/signin`, { waitUntil: "domcontentloaded", timeout: 45000 });
+  const batas = Date.now() + 600000;
+  while (Date.now() < batas) {
+    if (!/signin|verify\/captcha/.test(new URL(page.url()).pathname)) break;
+    await jeda(1000);
+  }
+  if (/signin/.test(page.url())) throw new Error("Login belum selesai setelah 10 menit.");
+  catat("Login terdeteksi.");
+}
+
+const bacaTeks = async (page) => (await page.locator("body").innerText({ timeout: 15000 })).replace(/\u00a0/g, " ");
+
+async function cariKlik(page, pola, nama, batasMs = 20000) {
+  const batas = Date.now() + batasMs;
+  while (Date.now() < batas) {
+    const kandidat = [
+      page.getByRole("button", { name: pola }),
+      page.getByText(pola),
+    ];
+    for (const hasil of kandidat) {
+      const jumlah = await hasil.count();
+      for (let i = jumlah - 1; i >= 0; i--) {
+        const el = hasil.nth(i);
+        try {
+          if (!(await el.isVisible())) continue;
+          await el.click({ timeout: 3000 });
+          return true;
+        } catch { /* coba kandidat berikutnya */ }
+      }
+    }
+    await jeda(250);
+  }
+  throw new Error(`Tombol "${nama}" tidak bisa diklik dalam ${Math.round(batasMs / 1000)} detik`);
+}
+
+async function aturJumlah(page, jumlah) {
+  if (jumlah === 1) return jumlah;
+  for (const lokator of [page.getByRole("spinbutton"), page.locator("input[type='number']")]) {
+    const n = await lokator.count();
+    for (let i = 0; i < n; i++) {
+      const el = lokator.nth(i);
+      try {
+        if (!(await el.isVisible()) || !(await el.isEditable())) continue;
+        await el.fill(String(jumlah), { timeout: 3000 });
+        await el.press("Enter", { timeout: 3000 });
+        const nilai = await el.inputValue();
+        if (nilai.trim() === String(jumlah)) return jumlah;
+        const terpakai = Number(nilai) || 0;
+        catat(`Jumlah ${jumlah} tidak diterima, dipakai ${terpakai}`);
+        return terpakai;
+      } catch { /* lanjut */ }
+    }
+  }
+  catat(`Jumlah ${jumlah} tidak bisa diatur, tetap 1`);
+  return 1;
+}
+
+async function muatProduk(page, url, catatWaktu) {
+  const mulai = Date.now();
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 45000 });
+  catatWaktu("muat halaman produk", (Date.now() - mulai) / 1000);
+  await jeda(1500);
+}
+
+async function satuPesanan(page, url, item, konfig, nama) {
+  const catatan = [];
+  const waktu = (namaLangkah, detik) => { catatan.push([namaLangkah, +detik.toFixed(2)]); catat(`${nama}: ${namaLangkah} ${detik.toFixed(2)}s`); };
+  const mulai = Date.now();
+  const d = (namaLangkah) => waktu(namaLangkah, (Date.now() - mulai) / 1000);
+
+  await muatProduk(page, url, waktu); d("1 muat halaman produk");
+  await cariKlik(page, new RegExp(`^\\s*${item.varian}\\s*$`, "i"), `varian ${item.varian}`); d(`2 klik varian ${item.varian}`);
+  const jumlah = await aturJumlah(page, item.jumlah); d("3 atur jumlah");
+  if (jumlah !== item.jumlah) catat(`PERINGATAN: jumlah menjadi ${jumlah}, bukan ${item.jumlah}`);
+  await cariKlik(page, polaBeli, "Beli Sekarang"); d("4 klik Beli Sekarang");
+  await page.waitForURL(/cart/, { timeout: 20000 }); d("5 buka halaman keranjang");
+  await page.waitForFunction(() => /Total \(\d+ produk\)/.test(document.body.innerText), null, { timeout: 25000 }); d("6 isi keranjang siap");
+  await cariKlik(page, polaCheckout, "Check Out"); d("7 klik Check Out");
+  await page.waitForURL(/checkout/, { timeout: 20000 }); d("8 buka halaman checkout");
+  await page.waitForFunction(() => new RegExp(item.varian, "i").test(document.body.innerText), null, { timeout: 25000 }); d("9 isi checkout siap");
+
+  // pastikan pembayaran Transfer Bank + SeaBank terpilih
+  const tBank = page.getByRole("radio", { name: /transfer bank/i }).first();
+  const sea = page.getByRole("radio", { name: /seabank/i }).first();
+  for (const radio of [tBank, sea]) {
+    if (!(await radio.isChecked().catch(() => false))) { await radio.click({ timeout: 5000 }).catch(() => {}); }
+  }
+  d("10 pastikan Transfer Bank SeaBank");
+  const teks = await bacaTeks(page);
+  if (!teks.includes(konfig.penerima || "Ainun Toyyibah")) throw new Error("Nama penerima tidak sesuai. Pesanan tidak dibuat.");
+  if (!new RegExp(item.varian, "i").test(teks)) throw new Error("Varian tidak sesuai di checkout.");
+  const total = (teks.match(/Total Pembayaran\s*\n\s*(Rp[\d.]+)/) || [])[1] || "(tidak terbaca)";
+  d("11 periksa pengaturan");
+
+  if (konfig.aksi !== "pesan") {
+    catat(`${nama}: MODE UJI, berhenti sebelum Buat Pesanan. Total ${total}`);
+    return { dibuat: false, total, catatan };
+  }
+
+  await cariKlik(page, polaPesan, "Buat Pesanan"); d("12 klik Buat Pesanan");
+  await page.waitForURL(/pay\.shopee\.co\.id/, { timeout: 30000 }).catch(() => {}); d("13 halaman pembayaran terbuka");
+  await page.waitForFunction(() => /\d{4} \d{4} \d{4}/.test(document.body.innerText.replace(/\u00a0/g, " ")), null, { timeout: 30000 }).catch(() => {}); d("14 nomor rekening siap");
+  const teksBayar = (await bacaTeks(page)).split("\n").map(x => x.trim());
+  const iTotal = teksBayar.indexOf("Total Pembayaran");
+  const nomor = (teksBayar.find(x => /^\d{4}( \d{4}){3,}/.test(x)) || "").trim();
+  const jatuhTempo = (teksBayar.find(x => /^Jatuh tempo/.test(x)) || "").trim();
+  if (!nomor) throw new Error("Nomor rekening tidak terbaca. Cek halaman pembayaran secara manual.");
+  return { dibuat: true, total, nomor, bank: "SeaBank", jatuhTempo, catatan };
+}
+
+async function bersihkanKeranjang(page, item) {
+  await page.goto("https://shopee.co.id/cart", { waitUntil: "domcontentloaded", timeout: 45000 });
+  await page.waitForFunction(() => /Total \(\d+ produk\)|Keranjang belanja Anda kosong/.test(document.body.innerText), null, { timeout: 25000 });
+  const teks = await bacaTeks(page);
+  if (/Keranjang belanja Anda kosong/.test(teks)) return "keranjang sudah kosong";
+  if (!new RegExp(item.varian, "i").test(teks)) return "dilewati: keranjang bukan berisi varian yang diuji";
+  const total = Number((teks.match(/Total \((\d+) produk\)/) || [])[1] || "0");
+  const ceklis = page.locator("input[type='checkbox']").nth(1);
+  if (total === 0) { await ceklis.click({ timeout: 5000 }).catch(() => {}); await jeda(800); }
+  await cariKlik(page, /^hapus$/i, "Hapus", 8000);
+  const modal = page.locator("#modal");
+  await modal.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+  const teksModal = ((await modal.textContent({ timeout: 5000 }).catch(() => "")) || "").replace(/\s+/g, " ").trim();
+  if (/Yakin ingin menghapus 1 produk\?/i.test(teksModal)) await page.getByRole("button", { name: /iya/i }).click({ timeout: 5000 });
+  else return `dibatalkan: ${teksModal.slice(0, 80)}`;
+  await page.waitForFunction(() => /Keranjang belanja Anda kosong/.test(document.body.innerText), null, { timeout: 20000 }).catch(() => {});
+  return "keranjang dikosongkan";
+}
+
+async function jalankan(konfig) {
+  mkdirSync(path.join(DIR, "screenshots"), { recursive: true });
+  bukaEdge(konfig);
+  const browser = await sambungkan();
+  const konteks = browser.contexts()[0] || await browser.newContext({ locale: "id-ID", timezoneId: "Asia/Jakarta" });
+  const page = konteks.pages()[0] || await konteks.newPage();
+  page.setDefaultTimeout(25000);
+
+  if (konfig.aksi === "login") { await login(page, konfig.domain || "shopee.co.id"); await jeda(3000); await browser.close().catch(() => {}); return; }
+
+  const target = waktuWib(konfig.mulai);
+  const sisa = sisaDetik(target);
+  if (sisa > 0) {
+    catat(`Menunggu pukul ${konfig.mulai} WIB (${Math.round(sisa / 60)} menit lagi)`);
+    if (sisa > 75) {
+      await muatProduk(page, konfig.url, () => {});
+      while (sisaDetik(target) > 72) await jeda(2000);
+    }
+    while (Date.now() < target) await jeda(50);
+  }
+  catat("MULAI. Memuat ulang halaman produk.");
+
+  const hasil = [];
+  for (const [i, item] of konfig.pesan.entries()) {
+    const nama = `Pesanan ${i + 1} (${item.varian})`;
+    try {
+      if (i > 0) await jeda(1500);
+      const r = await satuPesanan(page, konfig.url, item, konfig, nama);
+      hasil.push({ nama, ...r });
+      if (r.dibuat) catat(`${nama} BERHASIL. Total ${r.total}, ${r.bank} ${r.nomor}, ${r.jatuhTempo}`);
+      else catat(`${nama} berhenti di checkout (mode uji), total ${r.total}`);
+    } catch (e) {
+      catat(`${nama} GAGAL: ${String(e).slice(0, 200)}`);
+      await page.screenshot({ path: path.join(DIR, "screenshots", `gagal-${i + 1}-${Date.now()}.png`) }).catch(() => {});
+      if (i === 0 && konfig.aksi === "pesan") {
+        catat("Mengulang sekali untuk pesanan pertama selama 2 menit.");
+        const batasUlang = Date.now() + 120000;
+        while (Date.now() < batasUlang) {
+          try { const r = await satuPesanan(page, konfig.url, item, konfig, nama + " (ulang)"); hasil.push({ nama: nama + " (ulang)", ...r }); if (r.dibuat) { catat(`${nama} BERHASIL pada percobaan ulang`); break; } }
+          catch { await jeda(3000); }
+        }
+      }
+    }
+  }
+  catat("=== RINGKASAN ===");
+  for (const h of hasil) console.log(JSON.stringify(h, null, 2));
+  if (konfig.aksi === "pesan") {
+    catat("Semua pesanan belum dibayar. Bayar lewat aplikasi atau Pesanan Saya.");
+    catat("Jendela Edge dibiarkan terbuka. Biarkan sampai kamu selesai memeriksanya.");
+  } else {
+    catat(await bersihkanKeranjang(page, konfig.pesan[0]).catch(e => "bersih-bersih gagal: " + String(e).slice(0, 120)));
+  }
+}
+
+const argumen = process.argv.slice(2);
+let konfigMulaiSementara;
+const idxMulai = argumen.indexOf("--mulai");
+if (idxMulai !== -1 && argumen[idxMulai + 1]) { konfigMulaiSementara = argumen[idxMulai + 1]; argumen.splice(idxMulai, 2); }
+const berkasKonfig = path.join(DIR, "war_config.json");
+if (!existsSync(berkasKonfig)) throw new Error("war_config.json tidak ditemukan di folder yang sama dengan skrip.");
+const konfig = JSON.parse(readFileSync(berkasKonfig, "utf8"));
+if (typeof konfigMulaiSementara !== "undefined") { konfig.mulai = konfigMulaiSementara; catat(`Jam mulai ditimpa lewat --mulai: ${konfig.mulai}`); }
+if (argumen.includes("--pesan")) konfig.aksi = "pesan";
+if (argumen.includes("--uji")) konfig.aksi = "uji";
+if (argumen.includes("--login")) konfig.aksi = "login";
+konfig.aksi = konfig.aksi || "uji";
+
+jalankan(konfig).catch(e => { console.error("BERHENTI:", String(e).slice(0, 400)); process.exitCode = 1; });

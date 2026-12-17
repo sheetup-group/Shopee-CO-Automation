@@ -1,0 +1,13 @@
+{
+  "url": "https://shopee.co.id/product/1234605183/49622982752",
+  "domain": "shopee.co.id",
+  "mulai": "2026-12-18 10:00",
+  "penerima": "NAMA PENERIMA DI ALAMAT SHOPEE",
+  "pesan": [
+    { "varian": "Whole Set", "jumlah": 2 },
+    { "varian": "Single Box", "jumlah": 2 }
+  ],
+  "lebarJendela": 1500,
+  "tinggiJendela": 900,
+  "aksi": "uji"
+}

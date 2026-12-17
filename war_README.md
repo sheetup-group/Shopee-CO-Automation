@@ -1,0 +1,63 @@
+# War Shopee: pesan varian otomatis pada jam tertentu
+
+Skrip ini membuka Edge dengan profil khusus, memuat ulang halaman produk tepat pada jam yang ditentukan, memilih varian, mengatur jumlah, lalu membuat pesanan. Pembayaran tetap kamu lakukan sendiri.
+
+## Yang perlu diketahui
+
+- **Jalankan di mesin yang punya layar dan sesi login Shopee**, seperti Mac-mu. Shopee memblokir browser otomatis di mesin tanpa layar, seperti yang terjadi pada percobaan sebelumnya.
+- **Belum teruji sampai Buat Pesanan dengan skrip ini.** Yang sudah diuji: skrip terhubung ke Edge, Shopee terbuka tanpa halaman verifikasi, dan alurnya sama dengan alur yang terbukti berhasil dua kali lewat `browse`. Latihan dengan `--uji` wajib dilakukan sebelum hari H.
+- **Peluang 95% tidak bisa dijamin.** Hasilnya bergantung pada stok, pesaing, kecepatan Shopee, dan captcha yang mungkin muncul.
+- **Captcha harus diselesaikan dengan tangan** di jendela Edge. Skrip tidak mengakalinya.
+
+## Persiapan
+
+```bash
+cd "folder ini"
+npm install
+cp war_config.example.json war_config.json   # lalu isi nama penerima dan produknya
+node war_shopee.mjs --login
+```
+
+`war_config.json` sengaja tidak diunggah ke GitHub, karena berisi nama penerima dan produk pribadimu.
+
+Perintah `--login` membuka Edge dengan profil `.war-profile`. Login dengan akun Shopee-mu dan selesaikan verifikasi. Sesi ini tersimpan untuk pemakaian berikutnya.
+
+## Latihan tanpa membuat pesanan
+
+```bash
+node war_shopee.mjs --uji
+```
+
+Skrip menunggu sampai jam `mulai` di konfigurasi, memuat ulang halaman, memilih varian, dan berhenti di halaman checkout. Isi keranjangnya dihapus otomatis setelahnya. Lihat screenshot di folder `screenshots` kalau ada yang gagal.
+
+Periksa hasilnya, terutama: nama varian persis seperti di halaman, jumlah yang diterima Shopee, dan pengaturan pembayaran.
+
+## Hari H
+
+1. Ubah `"aksi"` menjadi `"pesan"` di `war_config.json`.
+2. Jalankan `node war_shopee.mjs --pesan` paling lambat pukul 09.50, atau lewat cron:
+
+```cron
+50 9 18 12 * cd "/folder ini" && /usr/local/bin/node war_shopee.mjs --pesan >> war.log 2>&1
+```
+
+3. Skrip menunggu sampai jam `mulai`, memuat ulang halaman, lalu membuat kedua pesanan berurutan.
+4. Bayar kedua pesanannya lewat **Pesanan Saya** sebelum jatuh tempo.
+
+## Konfigurasi (war_config.json)
+
+| Kunci | Isi |
+|---|---|
+| `url` | Tautan produk yang dituju |
+| `mulai` | `"2026-12-18 10:00"`, dibaca sebagai waktu Indonesia Barat |
+| `penerima` | Nama penerima di alamat Shopee, dipakai untuk pemeriksaan sebelum pesanan dibuat |
+| `pesan` | Daftar varian dan jumlah, sesuai urutan pemesanan |
+| `aksi` | `"uji"` berhenti di checkout, `"pesan"` membuat pesanan sungguhan |
+| `jalurEdge` | Opsional, kalau Edge tidak ada di lokasi standar |
+
+## Kalau terjadi kegagalan
+
+- **"Beli Sekarang tidak bisa diklik":** kemungkinan stok kosong, stok kurang, atau ada kotak promosi yang menutupi tombol. Skrip menunggu, menutup kotaknya dengan menekan Escape, lalu mengulang. Pesanan pertama diulang maksimal selama 2 menit.
+- **"Jumlah tidak diterima":** Shopee membatasi jumlah beli per orang. Skrip memakai jumlah tertinggi yang diterima dan mencatat peringatannya.
+- **Login habis:** jalankan `node war_shopee.mjs --login` lagi.
+- **Halaman verifikasi:** selesaikan captchanya di jendela Edge, jangan menutup jendelanya.

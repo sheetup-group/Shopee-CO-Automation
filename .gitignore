@@ -1,0 +1,15 @@
+# Folder sesi browser: berisi login Shopee, jangan pernah diunggah
+.war-profile/
+.shopee-profile*/
+
+# Hasil latihan dan catatan jalannya skrip
+screenshots/
+*.log
+
+# Dependensi, dipasang ulang dengan: npm install
+node_modules/
+
+# Konfigurasi pribadi (nama penerima, produk). Salin dari war_config.example.json
+war_config.json
+
+.DS_Store
