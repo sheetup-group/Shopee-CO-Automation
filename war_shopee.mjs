@@ -53,7 +53,8 @@ function jalurEdge(konfig) {
 }
 
 function bukaEdge(konfig) {
-  const profil = path.join(DIR, ".war-profile");
+  const namaProfil = konfig.profil || ".war-profile";
+  const profil = path.join(DIR, namaProfil);
   const anak = spawn(jalurEdge(konfig), [
     `--remote-debugging-port=${PORT}`,
     `--user-data-dir=${profil}`,
@@ -62,7 +63,7 @@ function bukaEdge(konfig) {
     `--window-size=${konfig.lebarJendela || 1500},${konfig.tinggiJendela || 900}`,
   ], { detached: true, stdio: "ignore" });
   anak.unref();
-  catat("Edge dibuka dengan profil khusus: .war-profile");
+  catat(`Edge dibuka dengan profil khusus: ${namaProfil}`);
 }
 
 async function sambungkan() {
@@ -259,6 +260,7 @@ async function satuPesanan(page, url, item, konfig, nama, status) {
   d("9 pastikan Transfer Bank SeaBank");
   const teks = await bacaTeks(page);
   if (!teks.includes(konfig.penerima || "Ainun Toyyibah")) throw new Error("Nama penerima tidak sesuai. Pesanan tidak dibuat.");
+  if (!/seabank/i.test(teks)) throw new Error("SeaBank tidak ditemukan di halaman checkout. Pesanan tidak dibuat. Cek metode pembayaran akun ini.");
   if (!new RegExp(item.varian, "i").test(teks)) throw new Error("Varian tidak sesuai di checkout.");
   const total = (teks.match(/Total Pembayaran\s*\n\s*(Rp[\d.]+)/) || [])[1] || "(tidak terbaca)";
   d("10 periksa pengaturan");
@@ -390,11 +392,15 @@ const opsiMulai = ambilOpsi("--mulai");
 const opsiUrl = ambilOpsi("--url");
 const opsiVarian = ambilOpsi("--varian");
 const opsiJumlah = ambilOpsi("--jumlah");
+const opsiProfil = ambilOpsi("--profil");
+const opsiPenerima = ambilOpsi("--penerima");
 const berkasKonfig = path.join(DIR, "war_config.json");
 if (!existsSync(berkasKonfig)) throw new Error("war_config.json tidak ditemukan di folder yang sama dengan skrip.");
 const konfig = JSON.parse(readFileSync(berkasKonfig, "utf8"));
 if (typeof opsiMulai !== "undefined") { konfig.mulai = opsiMulai; catat(`Jam mulai ditimpa lewat --mulai: ${konfig.mulai}`); }
 if (typeof opsiUrl !== "undefined") { konfig.url = opsiUrl; catat(`URL ditimpa lewat --url: ${konfig.url}`); }
+if (typeof opsiProfil !== "undefined") { konfig.profil = opsiProfil; catat(`Profil browser ditimpa lewat --profil: ${konfig.profil}`); }
+if (typeof opsiPenerima !== "undefined") { konfig.penerima = opsiPenerima; catat(`Nama penerima ditimpa lewat --penerima: ${konfig.penerima}`); }
 if (typeof opsiVarian !== "undefined") {
   const jumlah = Number(opsiJumlah) > 0 ? Number(opsiJumlah) : 1;
   konfig.pesan = [{ varian: opsiVarian, jumlah }];

@@ -73,3 +73,29 @@ Kalau tidak ada `--mulai`, skrip menunggu sampai jam di `war_config.json` (pukul
 - **Jumlah diatur lewat tombol + / −:** kotak jumlah Shopee bukan input angka biasa. Setelah varian dipilih, tombol Increase dipakai untuk menaikkan jumlah, jadi varian harus terpilih dulu sebelum jumlah bisa diatur.
 - **Login habis:** jalankan `node war_shopee.mjs --login` lagi.
 - **Halaman verifikasi:** selesaikan captchanya di jendela Edge, jangan menutup jendelanya.
+- **"Halaman Tidak Tersedia" di `/verify/traffic/error`:** Shopee menganggap lalu lintas browser ini otomatis dan menolak permintaannya, biasanya tepat saat **Buat Pesanan**. Pesanan tidak dibuat. Jangan diulang berulang kali; hentikan dan pakai alur `browse` di Edge biasa.
+- **"SeaBank tidak ditemukan di halaman checkout":** akun itu tidak punya pilihan Transfer Bank SeaBank di checkout. Pesanan tidak dibuat.
+
+## Memakai akun Shopee lain
+
+Skrip memakai folder profil `.war-profile` secara bawaan. Untuk akun lain, pakai folder profil terpisah supaya login akun pertama tidak tertimpa. Jangan pernah mengunggah folder `.war-profile*` ke GitHub.
+
+```bash
+# 1. Login akun kedua di jendela Edge profil baru (login manual sekali)
+node war_shopee.mjs --login --profil .war-profile-2
+
+# 2. Uji dulu sampai checkout (tidak membuat pesanan)
+node war_shopee.mjs --uji --profil .war-profile-2 --penerima "Nama Penerima di Akun Itu"
+
+# 3. Baru pesan
+node war_shopee.mjs --pesan --profil .war-profile-2 --penerima "Nama Penerima di Akun Itu"
+```
+
+Yang wajib disiapkan di akun kedua:
+
+1. **Alamat pengiriman** yang benar sudah tersimpan dan dijadikan alamat utama. Skrip memakai alamat utama akun itu, tidak memilih alamat.
+2. **Nama penerima** alamat itu sama dengan isi `--penerima` (atau `penerima` di `war_config.json`). Kalau beda, skrip berhenti sebelum Buat Pesanan.
+3. **Transfer Bank SeaBank** tersedia di checkout akun itu.
+4. Login selesai dan tidak ada captcha tertunda sebelum menjalankan `--uji` atau `--pesan`.
+
+Mengganti akun hanya memisahkan sesi login dan risiko pembatasan antar akun. IP, perangkat, dan cara skrip mengendalikan Edge tetap sama, jadi blokir `/verify/traffic/error` masih bisa muncul di akun kedua.
