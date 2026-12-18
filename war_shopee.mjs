@@ -78,11 +78,16 @@ async function login(page, domain) {
   catat("Login di jendela Edge yang terbuka. Selesaikan verifikasi kalau diminta.");
   await page.goto(`https://${domain}/account/signin`, { waitUntil: "domcontentloaded", timeout: 45000 });
   const batas = Date.now() + 600000;
+  const belumLogin = async () => {
+    if (/signin|login|verify/i.test(new URL(page.url()).pathname)) return true;
+    const teks = await page.locator("body").innerText({ timeout: 5000 }).catch(() => "Log in dengan");
+    return /log in dengan|\bLog In\b|Dengan nomor HP\/email/.test(teks);
+  };
   while (Date.now() < batas) {
-    if (!/signin|login|verify/.test(new URL(page.url()).pathname)) break;
+    if (!(await belumLogin())) break;
     await jeda(1000);
   }
-  if (/signin|login|verify/.test(new URL(page.url()).pathname)) throw new Error("Login belum selesai setelah 10 menit.");
+  if (await belumLogin()) throw new Error("Login belum selesai setelah 10 menit.");
   catat("Login terdeteksi.");
 }
 
@@ -259,14 +264,24 @@ async function satuPesanan(page, url, item, konfig, nama, status) {
   }
   d("9 pastikan Transfer Bank SeaBank");
   const teks = await bacaTeks(page);
-  if (!teks.includes(konfig.penerima || "Ainun Toyyibah")) throw new Error("Nama penerima tidak sesuai. Pesanan tidak dibuat.");
-  if (!/seabank/i.test(teks)) throw new Error("SeaBank tidak ditemukan di halaman checkout. Pesanan tidak dibuat. Cek metode pembayaran akun ini.");
+  const penerima = konfig.penerima || "Ainun Toyyibah";
+  if (!teks.includes(penerima)) {
+    const namaTampil = (teks.match(/\n([A-Z][a-zA-Z. ]{2,40})\n(?:\+62|08)\d{6,}/) || [])[1] || "(tidak terbaca)";
+    const pesan = `Nama penerima di checkout adalah "${namaTampil}", bukan "${penerima}".`;
+    if (konfig.aksi === "pesan") throw new Error(pesan + " Pesanan tidak dibuat.");
+    catat(`${nama}: PERINGATAN ${pesan} Aman karena mode uji.`);
+  }
+  if (!/seabank/i.test(teks)) {
+    const pesan = "SeaBank tidak ditemukan di halaman checkout.";
+    if (konfig.aksi === "pesan") throw new Error(pesan + " Pesanan tidak dibuat. Cek metode pembayaran akun ini.");
+    catat(`${nama}: PERINGATAN ${pesan} Aman karena mode uji.`);
+  }
   if (!new RegExp(item.varian, "i").test(teks)) throw new Error("Varian tidak sesuai di checkout.");
   const total = (teks.match(/Total Pembayaran\s*\n\s*(Rp[\d.]+)/) || [])[1] || "(tidak terbaca)";
   d("10 periksa pengaturan");
 
   if (konfig.aksi !== "pesan") {
-    catat(`${nama}: MODE UJI, berhenti sebelum Buat Pesanan. Total ${total}`);
+    catat(`${nama}: MODE ${konfig.aksi.toUpperCase()}, berhenti sebelum Buat Pesanan. Total ${total}`);
     return { dibuat: false, total, catatan };
   }
 
@@ -339,7 +354,9 @@ async function jalankan(konfig) {
   catat("MULAI. Memuat ulang halaman produk.");
 
   const hasil = [];
-  for (const [i, item] of konfig.pesan.entries()) {
+  // Mode "siap": sampai checkout pesanan pertama saja, lalu Buat Pesanan ditekan manusia.
+  const daftar = konfig.aksi === "siap" ? konfig.pesan.slice(0, 1) : konfig.pesan;
+  for (const [i, item] of daftar.entries()) {
     const nama = `Pesanan ${i + 1} (${item.varian})`;
     const status = { sudahDiklik: false };
     const peringatanKlik = () => catat(`${nama}: Buat Pesanan SUDAH DIKLIK tapi hasilnya tidak terbaca. TIDAK diulang. Cek Pesanan Saya secara manual.`);
@@ -376,7 +393,8 @@ async function jalankan(konfig) {
     catat("Semua pesanan belum dibayar. Bayar lewat aplikasi atau Pesanan Saya.");
     catat("Jendela Edge dibiarkan terbuka. Biarkan sampai kamu selesai memeriksanya.");
   } else {
-    catat(await bersihkanKeranjang(page, konfig.pesan[0]).catch(e => "bersih-bersih gagal: " + String(e).slice(0, 120)));
+    if (konfig.aksi === "siap") catat("Berhenti di checkout. Periksa pesanannya, lalu tekan Buat Pesanan sendiri kalau sudah yakin.");
+    else catat(await bersihkanKeranjang(page, konfig.pesan[0]).catch(e => "bersih-bersih gagal: " + String(e).slice(0, 120)));
   }
 }
 
@@ -412,6 +430,7 @@ if (typeof opsiVarian !== "undefined") {
 if (argumen.includes("--pesan")) konfig.aksi = "pesan";
 if (argumen.includes("--uji")) konfig.aksi = "uji";
 if (argumen.includes("--login")) konfig.aksi = "login";
+if (argumen.includes("--siap")) konfig.aksi = "siap";
 konfig.aksi = konfig.aksi || "uji";
 
 jalankan(konfig).then(() => process.exit(0)).catch(e => { console.error("BERHENTI:", String(e).slice(0, 400)); process.exit(1); });
